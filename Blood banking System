@@ -1,0 +1,487 @@
+import javax.swing.*;
+import javax.swing.table.DefaultTableModel;
+import java.awt.*;
+import java.sql.*;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
+
+/*
+ * Blood Bank Stock & Request Management System
+ * Single-file Java Swing + JDBC + MySQL college-project prototype.
+ *
+ * Setup:
+ * 1) Create database: CREATE DATABASE blood_bank_system;
+ * 2) Set DB_USER / DB_PASSWORD below.
+ * 3) Add MySQL Connector/J to the project classpath.
+ * 4) Compile and run: javac BloodBankSystem.java && java BloodBankSystem
+ *
+ * Scanner: a USB barcode scanner usually types the barcode into the focused
+ * text field and sends Enter. Use the unit serial number as the barcode value.
+ */
+public class BloodBankSystem extends JFrame {
+    private static final String DB_URL = "jdbc:mysql://localhost:3306/blood_bank_system?serverTimezone=UTC";
+    private static final String DB_USER = "root";
+    private static final String DB_PASSWORD = "YOUR_MYSQL_PASSWORD";
+
+    private static final String[] GROUPS = {"A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"};
+    private final JTextField bankId = new JTextField("1", 8);
+    private final JTextField bankName = new JTextField("Main Blood Bank", 18);
+    private final JTextField unitId = new JTextField(14);
+    private final JComboBox<String> bloodGroup = new JComboBox<>(GROUPS);
+    private final JComboBox<String> component = new JComboBox<>(new String[]{"Whole Blood", "Red Blood Cells", "Platelets", "Plasma"});
+    private final JTextField collectionDate = new JTextField(LocalDate.now().toString(), 10);
+    private final JTextField expiryDate = new JTextField(LocalDate.now().plusDays(35).toString(), 10);
+    private final JTextField quantity = new JTextField("1", 5);
+    private final JTextField destinationBank = new JTextField("2", 8);
+    private final JTextField requestGroup = new JTextField("O+", 5);
+    private final JTextField requestComponent = new JTextField("Red Blood Cells", 14);
+    private final JTextField requestQty = new JTextField("1", 5);
+    private final JTextField requestDate = new JTextField(LocalDate.now().plusDays(1).toString(), 10);
+    private final JTextField requestTime = new JTextField("09:00", 6);
+    private final JTextField purpose = new JTextField("Planned surgery", 18);
+    private final JTextArea output = new JTextArea(9, 80);
+
+    public BloodBankSystem() {
+        super("Blood Bank Stock & Request Management System");
+        setDefaultCloseOperation(EXIT_ON_CLOSE);
+        setSize(1000, 720);
+        setLocationRelativeTo(null);
+        output.setEditable(false);
+        output.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
+
+        JTabbedPane tabs = new JTabbedPane();
+        tabs.addTab("Blood Stock", stockPanel());
+        tabs.addTab("Issue / Dispose", issuePanel());
+        tabs.addTab("Requests / Transfers", requestPanel());
+        tabs.addTab("Stock & Expiry Alerts", alertPanel());
+
+        add(tabs, BorderLayout.CENTER);
+        JPanel bottom = new JPanel(new BorderLayout());
+        bottom.add(new JLabel("Activity log"), BorderLayout.NORTH);
+        bottom.add(new JScrollPane(output), BorderLayout.CENTER);
+        add(bottom, BorderLayout.SOUTH);
+
+        try {
+            initializeDatabase();
+            log("Database connected. Tables checked/created.");
+        } catch (Exception ex) {
+            log("DATABASE ERROR: " + ex.getMessage());
+            JOptionPane.showMessageDialog(this,
+                    "Could not connect to MySQL.\nCheck DB_URL, DB_USER, DB_PASSWORD and Connector/J.\n\n" + ex.getMessage(),
+                    "Database connection", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private JPanel stockPanel() {
+        JPanel p = new JPanel(new GridBagLayout());
+        GridBagConstraints c = constraints();
+        int row = 0;
+        addRow(p, c, row++, "Blood bank ID:", bankId);
+        addRow(p, c, row++, "Blood bank name:", bankName);
+        addRow(p, c, row++, "Packet serial / scanner:", unitId);
+        addRow(p, c, row++, "Blood group:", bloodGroup);
+        addRow(p, c, row++, "Component:", component);
+        addRow(p, c, row++, "Collection date (YYYY-MM-DD):", collectionDate);
+        addRow(p, c, row++, "Expiry date (YYYY-MM-DD):", expiryDate);
+        addRow(p, c, row++, "Quantity:", quantity);
+
+        JButton add = new JButton("Register / Add Stock");
+        add.addActionListener(e -> registerStock());
+        JButton view = new JButton("View Inventory");
+        view.addActionListener(e -> viewInventory());
+        JButton ensure = new JButton("Check 8 Blood Groups");
+        ensure.addActionListener(e -> checkGroups());
+        c.gridx = 0; c.gridy = row; c.gridwidth = 2;
+        JPanel buttons = new JPanel();
+        buttons.add(add); buttons.add(view); buttons.add(ensure);
+        p.add(buttons, c);
+        return p;
+    }
+
+    private JPanel issuePanel() {
+        JPanel p = new JPanel(new GridBagLayout());
+        GridBagConstraints c = constraints();
+        addRow(p, c, 0, "Blood bank ID:", bankId);
+        addRow(p, c, 1, "Scan / enter packet serial:", unitId);
+        addRow(p, c, 2, "Purpose / request reference:", purpose);
+
+        JButton issue = new JButton("Issue Scanned Packet");
+        issue.addActionListener(e -> issueUnit());
+        JButton dispose = new JButton("Record Expired / Dispose");
+        dispose.addActionListener(e -> disposeUnit());
+        c.gridx = 0; c.gridy = 3; c.gridwidth = 2;
+        JPanel buttons = new JPanel();
+        buttons.add(issue); buttons.add(dispose);
+        p.add(buttons, c);
+        return p;
+    }
+
+    private JPanel requestPanel() {
+        JPanel p = new JPanel(new GridBagLayout());
+        GridBagConstraints c = constraints();
+        int row = 0;
+        addRow(p, c, row++, "Requesting bank ID:", bankId);
+        addRow(p, c, row++, "Required blood group:", requestGroup);
+        addRow(p, c, row++, "Required component:", requestComponent);
+        addRow(p, c, row++, "Quantity:", requestQty);
+        addRow(p, c, row++, "Required date (YYYY-MM-DD):", requestDate);
+        addRow(p, c, row++, "Required time (HH:MM):", requestTime);
+        addRow(p, c, row++, "Purpose:", purpose);
+        addRow(p, c, row++, "Target bank ID (transfer):", destinationBank);
+
+        JButton request = new JButton("Create Blood Request");
+        request.addActionListener(e -> createRequest());
+        JButton find = new JButton("Find Connected Stock");
+        find.addActionListener(e -> findConnectedStock());
+        JButton transfer = new JButton("Transfer Available Unit");
+        transfer.addActionListener(e -> transferUnit());
+        c.gridx = 0; c.gridy = row; c.gridwidth = 2;
+        JPanel buttons = new JPanel();
+        buttons.add(request); buttons.add(find); buttons.add(transfer);
+        p.add(buttons, c);
+        return p;
+    }
+
+    private JPanel alertPanel() {
+        JPanel p = new JPanel(new GridBagLayout());
+        GridBagConstraints c = constraints();
+        addRow(p, c, 0, "Blood bank ID:", bankId);
+        JButton expiry = new JButton("Show Expiry Alerts");
+        expiry.addActionListener(e -> expiryAlerts());
+        JButton low = new JButton("Show Low / Empty Stock");
+        low.addActionListener(e -> checkGroups());
+        c.gridx = 0; c.gridy = 1; c.gridwidth = 2;
+        JPanel buttons = new JPanel();
+        buttons.add(expiry); buttons.add(low);
+        p.add(buttons, c);
+        return p;
+    }
+
+    private GridBagConstraints constraints() {
+        GridBagConstraints c = new GridBagConstraints();
+        c.insets = new Insets(7, 8, 7, 8);
+        c.anchor = GridBagConstraints.WEST;
+        c.fill = GridBagConstraints.HORIZONTAL;
+        return c;
+    }
+
+    private void addRow(JPanel p, GridBagConstraints c, int row, String label, Component field) {
+        c.gridy = row; c.gridx = 0; c.gridwidth = 1; c.weightx = 0;
+        p.add(new JLabel(label), c);
+        c.gridx = 1; c.weightx = 1;
+        p.add(field, c);
+    }
+
+    private Connection connect() throws SQLException {
+        return DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD);
+    }
+
+    private void initializeDatabase() throws SQLException {
+        try (Connection con = connect(); Statement st = con.createStatement()) {
+            st.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS blood_banks (
+                  bank_id INT PRIMARY KEY,
+                  bank_name VARCHAR(120) NOT NULL
+                )
+                """);
+            st.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS blood_units (
+                  unit_id VARCHAR(80) PRIMARY KEY,
+                  bank_id INT NOT NULL,
+                  blood_group VARCHAR(3) NOT NULL,
+                  component_type VARCHAR(60) NOT NULL,
+                  collection_date DATE NOT NULL,
+                  expiry_date DATE NOT NULL,
+                  status VARCHAR(20) NOT NULL DEFAULT 'AVAILABLE',
+                  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                  FOREIGN KEY (bank_id) REFERENCES blood_banks(bank_id)
+                )
+                """);
+            st.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS blood_requests (
+                  request_id INT AUTO_INCREMENT PRIMARY KEY,
+                  requesting_bank_id INT NOT NULL,
+                  blood_group VARCHAR(3) NOT NULL,
+                  component_type VARCHAR(60) NOT NULL,
+                  quantity INT NOT NULL,
+                  required_date DATE NOT NULL,
+                  required_time VARCHAR(5) NOT NULL,
+                  purpose VARCHAR(200),
+                  status VARCHAR(30) NOT NULL DEFAULT 'OPEN',
+                  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """);
+            st.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS stock_transactions (
+                  transaction_id INT AUTO_INCREMENT PRIMARY KEY,
+                  unit_id VARCHAR(80) NOT NULL,
+                  bank_id INT NOT NULL,
+                  action_type VARCHAR(30) NOT NULL,
+                  related_bank_id INT,
+                  purpose VARCHAR(200),
+                  action_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """);
+            st.executeUpdate("""
+                CREATE TABLE IF NOT EXISTS disposal_records (
+                  disposal_id INT AUTO_INCREMENT PRIMARY KEY,
+                  unit_id VARCHAR(80) NOT NULL,
+                  bank_id INT NOT NULL,
+                  disposal_reason VARCHAR(200),
+                  disposed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """);
+        }
+    }
+
+    private void registerStock() {
+        try {
+            int bank = Integer.parseInt(bankId.getText().trim());
+            int qty = Integer.parseInt(quantity.getText().trim());
+            if (qty < 1) throw new IllegalArgumentException("Quantity must be at least 1.");
+            String name = bankName.getText().trim();
+            String serial = unitId.getText().trim();
+            if (serial.isEmpty()) throw new IllegalArgumentException("Enter or scan a packet serial number.");
+            LocalDate collect = LocalDate.parse(collectionDate.getText().trim());
+            LocalDate expire = LocalDate.parse(expiryDate.getText().trim());
+            if (!expire.isAfter(collect)) throw new IllegalArgumentException("Expiry date must be after collection date.");
+
+            try (Connection con = connect()) {
+                con.setAutoCommit(false);
+                try {
+                    try (PreparedStatement ps = con.prepareStatement(
+                            "INSERT INTO blood_banks(bank_id,bank_name) VALUES(?,?) " +
+                            "ON DUPLICATE KEY UPDATE bank_name=VALUES(bank_name)")) {
+                        ps.setInt(1, bank); ps.setString(2, name); ps.executeUpdate();
+                    }
+                    // For quantity > 1, each packet receives a unique generated serial suffix.
+                    for (int i = 0; i < qty; i++) {
+                        String id = qty == 1 ? serial : serial + "-" + (i + 1);
+                        try (PreparedStatement ps = con.prepareStatement(
+                                "INSERT INTO blood_units(unit_id,bank_id,blood_group,component_type,collection_date,expiry_date,status) " +
+                                "VALUES(?,?,?,?,?,?, 'AVAILABLE')")) {
+                            ps.setString(1, id); ps.setInt(2, bank);
+                            ps.setString(3, (String) bloodGroup.getSelectedItem());
+                            ps.setString(4, (String) component.getSelectedItem());
+                            ps.setDate(5, Date.valueOf(collect)); ps.setDate(6, Date.valueOf(expire));
+                            ps.executeUpdate();
+                        }
+                        log("Registered packet " + id);
+                    }
+                    con.commit();
+                    log("Stock saved successfully.");
+                    checkGroups();
+                } catch (Exception ex) {
+                    con.rollback();
+                    throw ex;
+                } finally {
+                    con.setAutoCommit(true);
+                }
+            }
+        } catch (Exception ex) {
+            showError(ex);
+        }
+    }
+
+    private void viewInventory() {
+        String sql = "SELECT unit_id,blood_group,component_type,collection_date,expiry_date,status " +
+                     "FROM blood_units WHERE bank_id=? ORDER BY blood_group,expiry_date";
+        try (Connection con = connect(); PreparedStatement ps = con.prepareStatement(sql)) {
+            ps.setInt(1, Integer.parseInt(bankId.getText().trim()));
+            try (ResultSet rs = ps.executeQuery()) {
+                StringBuilder b = new StringBuilder("INVENTORY\n");
+                while (rs.next()) {
+                    b.append(rs.getString("unit_id")).append(" | ")
+                     .append(rs.getString("blood_group")).append(" | ")
+                     .append(rs.getString("component_type")).append(" | ")
+                     .append(rs.getDate("collection_date")).append(" | ")
+                     .append(rs.getDate("expiry_date")).append(" | ")
+                     .append(rs.getString("status")).append("\n");
+                }
+                log(b.toString());
+            }
+        } catch (Exception ex) { showError(ex); }
+    }
+
+    private void issueUnit() {
+        updateUnitStatus("ISSUED", "ISSUE", purpose.getText().trim());
+    }
+
+    private void disposeUnit() {
+        String serial = unitId.getText().trim();
+        try (Connection con = connect()) {
+            con.setAutoCommit(false);
+            try {
+                int bank = Integer.parseInt(bankId.getText().trim());
+                try (PreparedStatement ps = con.prepareStatement(
+                        "UPDATE blood_units SET status='DISPOSED' WHERE unit_id=? AND bank_id=? AND status IN ('AVAILABLE','EXPIRED')")) {
+                    ps.setString(1, serial); ps.setInt(2, bank);
+                    if (ps.executeUpdate() != 1) throw new SQLException("Packet not found or not eligible for disposal.");
+                }
+                try (PreparedStatement ps = con.prepareStatement(
+                        "INSERT INTO disposal_records(unit_id,bank_id,disposal_reason) VALUES(?,?,?)")) {
+                    ps.setString(1, serial); ps.setInt(2, bank);
+                    ps.setString(3, "Expired / discarded after staff verification"); ps.executeUpdate();
+                }
+                logTransaction(con, serial, bank, "DISPOSAL", null, "Expired / discarded");
+                con.commit();
+                log("Disposal recorded for " + serial);
+            } catch (Exception ex) { con.rollback(); throw ex; }
+            finally { con.setAutoCommit(true); }
+        } catch (Exception ex) { showError(ex); }
+    }
+
+    private void updateUnitStatus(String status, String action, String note) {
+        String serial = unitId.getText().trim();
+        try (Connection con = connect()) {
+            con.setAutoCommit(false);
+            try {
+                int bank = Integer.parseInt(bankId.getText().trim());
+                try (PreparedStatement ps = con.prepareStatement(
+                        "UPDATE blood_units SET status=? WHERE unit_id=? AND bank_id=? AND status='AVAILABLE' AND expiry_date>=CURDATE()")) {
+                    ps.setString(1, status); ps.setString(2, serial); ps.setInt(3, bank);
+                    if (ps.executeUpdate() != 1) throw new SQLException("Packet not found, expired, or not available.");
+                }
+                logTransaction(con, serial, bank, action, null, note);
+                con.commit();
+                log("Packet " + serial + " marked " + status + " at " + LocalDateTime.now());
+                checkGroups();
+            } catch (Exception ex) { con.rollback(); throw ex; }
+            finally { con.setAutoCommit(true); }
+        } catch (Exception ex) { showError(ex); }
+    }
+
+    private void createRequest() {
+        try (Connection con = connect(); PreparedStatement ps = con.prepareStatement(
+                "INSERT INTO blood_requests(requesting_bank_id,blood_group,component_type,quantity,required_date,required_time,purpose,status) " +
+                "VALUES(?,?,?,?,?,?,?,'OPEN')", Statement.RETURN_GENERATED_KEYS)) {
+            ps.setInt(1, Integer.parseInt(bankId.getText().trim()));
+            ps.setString(2, requestGroup.getText().trim().toUpperCase());
+            ps.setString(3, requestComponent.getText().trim());
+            ps.setInt(4, Integer.parseInt(requestQty.getText().trim()));
+            ps.setDate(5, Date.valueOf(requestDate.getText().trim()));
+            ps.setString(6, requestTime.getText().trim());
+            ps.setString(7, purpose.getText().trim());
+            ps.executeUpdate();
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                if (keys.next()) log("Request created. Request ID: " + keys.getInt(1));
+            }
+        } catch (Exception ex) { showError(ex); }
+    }
+
+    private void findConnectedStock() {
+        String sql = "SELECT b.bank_id,b.bank_name,COUNT(u.unit_id) AS available " +
+                "FROM blood_banks b LEFT JOIN blood_units u ON b.bank_id=u.bank_id " +
+                "AND u.blood_group=? AND u.component_type=? AND u.status='AVAILABLE' AND u.expiry_date>=CURDATE() " +
+                "WHERE b.bank_id<>? GROUP BY b.bank_id,b.bank_name ORDER BY available DESC";
+        try (Connection con = connect(); PreparedStatement ps = con.prepareStatement(sql)) {
+            ps.setString(1, requestGroup.getText().trim().toUpperCase());
+            ps.setString(2, requestComponent.getText().trim());
+            ps.setInt(3, Integer.parseInt(bankId.getText().trim()));
+            try (ResultSet rs = ps.executeQuery()) {
+                StringBuilder b = new StringBuilder("CONNECTED BANK STOCK\n");
+                while (rs.next()) b.append("Bank ").append(rs.getInt("bank_id")).append(" - ")
+                        .append(rs.getString("bank_name")).append(": ")
+                        .append(rs.getInt("available")).append(" eligible unit(s)\n");
+                log(b.toString());
+            }
+        } catch (Exception ex) { showError(ex); }
+    }
+
+    private void transferUnit() {
+        String serial = unitId.getText().trim();
+        int from, to;
+        try {
+            from = Integer.parseInt(bankId.getText().trim());
+            to = Integer.parseInt(destinationBank.getText().trim());
+            if (from == to) throw new IllegalArgumentException("Source and destination banks must differ.");
+        } catch (Exception ex) { showError(ex); return; }
+
+        try (Connection con = connect()) {
+            con.setAutoCommit(false);
+            try {
+                try (PreparedStatement ps = con.prepareStatement(
+                        "UPDATE blood_units SET bank_id=?,status='AVAILABLE' WHERE unit_id=? AND bank_id=? " +
+                        "AND status='AVAILABLE' AND expiry_date>=CURDATE()")) {
+                    ps.setInt(1, to); ps.setString(2, serial); ps.setInt(3, from);
+                    if (ps.executeUpdate() != 1) throw new SQLException("Eligible packet not found in source bank.");
+                }
+                logTransaction(con, serial, from, "TRANSFER_OUT", to, "Inter-bank transfer");
+                logTransaction(con, serial, to, "TRANSFER_IN", from, "Inter-bank transfer");
+                con.commit();
+                log("Transferred " + serial + " from bank " + from + " to bank " + to + ".");
+                checkGroups();
+            } catch (Exception ex) { con.rollback(); throw ex; }
+            finally { con.setAutoCommit(true); }
+        } catch (Exception ex) { showError(ex); }
+    }
+
+    private void expiryAlerts() {
+        try (Connection con = connect(); PreparedStatement ps = con.prepareStatement(
+                "SELECT unit_id,blood_group,component_type,expiry_date,DATEDIFF(expiry_date,CURDATE()) AS days_left " +
+                "FROM blood_units WHERE bank_id=? AND status='AVAILABLE' AND expiry_date<=DATE_ADD(CURDATE(),INTERVAL 7 DAY) " +
+                "ORDER BY expiry_date")) {
+            ps.setInt(1, Integer.parseInt(bankId.getText().trim()));
+            try (ResultSet rs = ps.executeQuery()) {
+                StringBuilder b = new StringBuilder("EXPIRY ALERTS (within 7 days / expired)\n");
+                boolean found = false;
+                while (rs.next()) {
+                    found = true;
+                    int days = rs.getInt("days_left");
+                    b.append(rs.getString("unit_id")).append(" | ")
+                     .append(rs.getString("blood_group")).append(" | ")
+                     .append(rs.getString("component_type")).append(" | ")
+                     .append(rs.getDate("expiry_date")).append(" | ")
+                     .append(days < 0 ? "EXPIRED" : days + " day(s) left").append("\n");
+                }
+                if (!found) b.append("No units in the alert window.\n");
+                log(b.toString());
+            }
+        } catch (Exception ex) { showError(ex); }
+    }
+
+    private void checkGroups() {
+        String sql = "SELECT blood_group,COUNT(*) AS qty FROM blood_units " +
+                "WHERE bank_id=? AND status='AVAILABLE' AND expiry_date>=CURDATE() GROUP BY blood_group";
+        try (Connection con = connect(); PreparedStatement ps = con.prepareStatement(sql)) {
+            ps.setInt(1, Integer.parseInt(bankId.getText().trim()));
+            int[] counts = new int[GROUPS.length];
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String g = rs.getString("blood_group");
+                    for (int i = 0; i < GROUPS.length; i++) if (GROUPS[i].equals(g)) counts[i] = rs.getInt("qty");
+                }
+            }
+            StringBuilder b = new StringBuilder("BLOOD GROUP STOCK CHECK\n");
+            for (int i = 0; i < GROUPS.length; i++)
+                b.append(GROUPS[i]).append(": ").append(counts[i])
+                 .append(counts[i] == 0 ? "  *** EMPTY STOCK ALERT ***" : "").append("\n");
+            log(b.toString());
+        } catch (Exception ex) { showError(ex); }
+    }
+
+    private void logTransaction(Connection con, String unit, int bank, String action,
+                                Integer relatedBank, String note) throws SQLException {
+        try (PreparedStatement ps = con.prepareStatement(
+                "INSERT INTO stock_transactions(unit_id,bank_id,action_type,related_bank_id,purpose) VALUES(?,?,?,?,?)")) {
+            ps.setString(1, unit); ps.setInt(2, bank); ps.setString(3, action);
+            if (relatedBank == null) ps.setNull(4, Types.INTEGER); else ps.setInt(4, relatedBank);
+            ps.setString(5, note); ps.executeUpdate();
+        }
+    }
+
+    private void log(String message) {
+        output.append(message + "\n");
+        output.setCaretPosition(output.getDocument().getLength());
+    }
+
+    private void showError(Exception ex) {
+        log("ERROR: " + ex.getMessage());
+        JOptionPane.showMessageDialog(this, ex.getMessage(), "Operation failed", JOptionPane.ERROR_MESSAGE);
+    }
+
+    public static void main(String[] args) {
+        SwingUtilities.invokeLater(() -> new BloodBankSystem().setVisible(true));
+    }
+}
